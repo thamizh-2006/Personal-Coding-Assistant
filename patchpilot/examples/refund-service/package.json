@@ -1,0 +1,7 @@
+{
+  "name": "refund-service",
+  "private": true,
+  "scripts": {
+    "test": "node --test"
+  }
+}
