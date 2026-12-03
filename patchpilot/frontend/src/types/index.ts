@@ -38,6 +38,17 @@ export interface AnalysisResult {
   retrieved: RetrievedChunk[];
 }
 
+export interface ChatResponse {
+  answer: string;
+  retrieved: RetrievedChunk[];
+}
+
+export interface PatchPreview {
+  file: string;
+  original: string;
+  modified: string;
+}
+
 export interface HistoryItem {
   run_id: string;
   query: string;

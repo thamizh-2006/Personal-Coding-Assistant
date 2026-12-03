@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from app.indexing.indexer import index_repo, store
-from app.indexing.ingest import clone_repo, repo_id_for, safe_resolve_source
+from app.indexing.ingest import clone_repo, iter_source_files, repo_id_for, safe_resolve_source
 from app.schemas import RepoInfo, RepoInput, RepoStatus
 
 router = APIRouter(prefix="/api/repos", tags=["repos"])
@@ -116,3 +116,14 @@ def get_file(repo_id: str, path: str):
     if requested.stat().st_size > 500 * 1024:
         raise HTTPException(413, "File too large")
     return {"path": path, "content": requested.read_text(encoding="utf-8", errors="replace")}
+
+
+@router.get("/{repo_id}/files")
+def list_repo_files(repo_id: str) -> list[str]:
+    item = store.get(repo_id)
+    if not item:
+        raise HTTPException(404, "Repository not found")
+    if item.get("status") != "ready":
+        raise HTTPException(409, "Repository is not ready")
+    root = Path(item["source_root"]).resolve()
+    return sorted(path.relative_to(root).as_posix() for path in iter_source_files(root))

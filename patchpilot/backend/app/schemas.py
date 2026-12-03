@@ -66,3 +66,26 @@ class AnalysisResult(BaseModel):
     test_output: Optional[str] = None
     reason: Optional[str] = None
     retrieved: list[dict] = Field(default_factory=list)
+
+
+class ChatInput(BaseModel):
+    repo_id: str
+    message: str = Field(min_length=1, max_length=8000)
+    history: list[dict[str, str]] = Field(default_factory=list, max_length=12)
+
+
+class ChatResponse(BaseModel):
+    answer: str
+    retrieved: list[dict] = Field(default_factory=list)
+
+
+class PatchPreview(BaseModel):
+    file: str
+    original: str
+    modified: str
+
+
+class PatchActionResult(BaseModel):
+    status: str
+    file: Optional[str] = None
+    message: str

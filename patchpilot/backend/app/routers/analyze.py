@@ -1,6 +1,10 @@
 import json
+import re
+import shutil
+import subprocess
+import tempfile
 import uuid
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse, FileResponse
@@ -10,11 +14,15 @@ from app.llm.client import LLMClient
 from app.llm.parser import ParseError, parse_insufficient_context, validate_response
 from app.retrieval.hybrid import retrieve
 from app.retrieval.prompt_builder import build_prompt
-from app.schemas import AnalyzeInput, AnalysisResult
+from app.schemas import AnalyzeInput, AnalysisResult, PatchActionResult, PatchPreview
 from app.verify.loop import verify_patch
+from app.verify.patch_apply import git_apply
 
 router = APIRouter(prefix="/api/analyze", tags=["analyze"])
 runs: dict[str, AnalysisResult] = {}
+run_repos: dict[str, str] = {}
+rejected_runs: set[str] = set()
+accepted_runs: set[str] = set()
 
 
 def sse(event: str, data: dict) -> str:
@@ -31,6 +39,7 @@ async def analyze(payload: AnalyzeInput):
         raise HTTPException(409, "Repository is not ready")
 
     run_id = str(uuid.uuid4())
+    run_repos[run_id] = payload.repo_id
 
     async def stream():
         yield sse("retrieving", {"run_id": run_id, "step": "retrieving"})
@@ -139,3 +148,90 @@ async def apply_patch(run_id: str):
         handle.write(result.diff)
         path = handle.name
     return FileResponse(path, media_type="text/plain", filename=f"{run_id}.patch")
+
+
+def _patch_target(diff: str) -> str:
+    headers = list(re.finditer(r"^--- (?:a/)?(.+)\n\+\+\+ (?:b/)?(.+)$", diff, re.MULTILINE))
+    if len(headers) != 1:
+        raise HTTPException(422, "Patch file headers are malformed")
+    old_path, new_path = (value.replace("\\", "/").strip() for value in headers[0].groups())
+    target = PurePosixPath(new_path)
+    if old_path != new_path or target.is_absolute() or ".." in target.parts:
+        raise HTTPException(422, "Patch target path is invalid")
+    return new_path
+
+
+@router.get("/{run_id}/preview", response_model=PatchPreview)
+def preview_patch(run_id: str) -> PatchPreview:
+    result = runs.get(run_id)
+    repo_id = run_repos.get(run_id)
+    if not result or not result.diff or not repo_id:
+        raise HTTPException(404, "Patch preview not found")
+    repo = store.get(repo_id)
+    if not repo:
+        raise HTTPException(404, "Repository is no longer indexed")
+
+    target = _patch_target(result.diff)
+    if result.location and result.location.file.replace("\\", "/") != target:
+        raise HTTPException(422, "Patch target does not match the analyzed file")
+    original_root = Path(repo["source_root"]).resolve()
+    original_path = (original_root / target).resolve()
+    if original_root not in original_path.parents or not original_path.is_file():
+        raise HTTPException(404, "Patch target file not found")
+    original = original_path.read_text(encoding="utf-8", errors="replace")
+
+    temporary_root = Path(tempfile.mkdtemp(prefix="patchpilot-preview-"))
+    try:
+        preview_root = temporary_root / "repo"
+        shutil.copytree(
+            original_root,
+            preview_root,
+            ignore=shutil.ignore_patterns(".git", "node_modules", "dist", "__pycache__", ".venv", "venv"),
+        )
+        subprocess.run(["git", "init", "--quiet"], cwd=preview_root, check=True, capture_output=True)
+        applied, error = git_apply(preview_root, result.diff)
+        if not applied:
+            raise HTTPException(422, f"Patch preview could not be applied: {error}")
+        modified = (preview_root / target).read_text(encoding="utf-8", errors="replace")
+        return PatchPreview(file=target, original=original, modified=modified)
+    finally:
+        shutil.rmtree(temporary_root, ignore_errors=True)
+
+
+@router.post("/{run_id}/accept", response_model=PatchActionResult)
+def accept_patch(run_id: str) -> PatchActionResult:
+    result = runs.get(run_id)
+    repo_id = run_repos.get(run_id)
+    if not result or not result.diff or not repo_id:
+        raise HTTPException(404, "Patch not found")
+    if run_id in accepted_runs:
+        raise HTTPException(409, "This patch was already accepted")
+    if run_id in rejected_runs:
+        raise HTTPException(409, "This patch was already rejected")
+    repo = store.get(repo_id)
+    if not repo:
+        raise HTTPException(404, "Repository is no longer indexed")
+
+    target = _patch_target(result.diff)
+    if result.location and result.location.file.replace("\\", "/") != target:
+        raise HTTPException(422, "Patch target does not match the analyzed file")
+    repo_root = Path(repo["source_root"]).resolve()
+    target_path = (repo_root / target).resolve()
+    if repo_root not in target_path.parents:
+        raise HTTPException(422, "Patch target escapes the repository")
+    applied, error = git_apply(repo_root, result.diff)
+    if not applied:
+        raise HTTPException(409, f"Patch was not applied: {error}")
+    accepted_runs.add(run_id)
+    return PatchActionResult(status="accepted", file=target, message="Patch applied to the repository.")
+
+
+@router.post("/{run_id}/reject", response_model=PatchActionResult)
+def reject_patch(run_id: str) -> PatchActionResult:
+    result = runs.get(run_id)
+    if not result or not result.diff:
+        raise HTTPException(404, "Patch not found")
+    if run_id in accepted_runs:
+        raise HTTPException(409, "This patch was already accepted")
+    rejected_runs.add(run_id)
+    return PatchActionResult(status="rejected", message="Patch rejected. Repository files were not changed.")

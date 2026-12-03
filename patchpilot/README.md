@@ -60,21 +60,21 @@ The web UI is available at `http://localhost:5173`.
 2. Open the UI and choose **Add repo**.
 3. Enter the absolute path to `patchpilot\examples\refund-service`.
 4. Wait for indexing to finish.
-5. Enter:
+5. In Chat, enter:
 
    ```text
    Refund API crashes when order id is null
    ```
 
-6. Add this stack trace under the **Stack trace** tab:
+6. Choose **Generate fix**. For stack-trace-guided localization, include the trace in the prompt:
 
    ```text
    Error: Order id is required
        at processRefund (...\src\services\payment.js:53:13)
    ```
 
-7. Analyze and inspect the retrieved `processRefund` chunk.
-8. The sample intentionally has a failing null-order test. The baseline guard will therefore report `baseline_failing`; it will not claim the patch verified. Download the generated `.patch` if needed.
+7. Browse files in Explorer, inspect the proposed change in the side-by-side editor, then explicitly **Accept** or **Reject** it. Accept revalidates and applies the patch to the selected repository; Reject leaves repository files unchanged.
+8. The sample intentionally has a failing null-order test. The baseline guard can therefore report `baseline_failing`; the UI will not claim the patch is verified unless verification succeeds. General questions use **Ask** instead of generating a patch.
 
 Run the sample tests directly. One test is expected to fail until the bug is fixed:
 
@@ -100,8 +100,13 @@ Open `training/finetune_lora.ipynb` in Google Colab with a T4 GPU. It loads Qwen
 - `GET /api/repos`
 - `GET /api/repos/{id}/status`
 - `DELETE /api/repos/{id}`
+- `GET /api/repos/{id}/files`
 - `GET /api/repos/{id}/file?path=...`
+- `POST /api/chat`
 - `POST /api/analyze`
+- `GET /api/analyze/{run_id}/preview`
+- `POST /api/analyze/{run_id}/accept`
+- `POST /api/analyze/{run_id}/reject`
 - `POST /api/analyze/{run_id}/apply`
 - `GET /api/health`
 
@@ -115,7 +120,8 @@ Open `training/finetune_lora.ipynb` in Google Colab with a T4 GPU. It loads Qwen
 6. **Prompt:** The highest-ranked chunks are rendered into a 3500-token context and sent with the exact debugging system prompt.
 7. **Generate:** Ollama or vLLM returns the Location, Root Cause, and Patch sections. The parser validates evidence, line ranges, and `git apply --check`.
 8. **Verify:** PatchPilot copies the repository, runs the baseline tests, applies the patch to a copy, runs tests, and permits one test-failure self-fix retry.
-9. **Report:** SSE delivers live progress and a final status; the UI persists history locally and downloads patches as `.patch` files.
+9. **Review and apply:** The VS Code-style UI has a repository Explorer, read-only Monaco editor, and multi-turn chat. Splitters resize the three panels, and each side panel can collapse. **Ask** answers questions with retrieved source references; **Generate fix** runs the bug-localization and verification pipeline.
+10. **Accept or reject:** A patch preview is generated in a temporary copy. Accept applies the proposed single-file patch to the indexed repository only after another `git apply --check`; Reject records the decision without changing files. A green verification label is shown only when tests passed. The `/apply` route remains available for downloading a patch file.
 
 ## Algorithms and models
 
@@ -123,8 +129,8 @@ Open `training/finetune_lora.ipynb` in Google Colab with a T4 GPU. It loads Qwen
 |---|---|
 | AST parsing | Tree-sitter for Python, JavaScript, TypeScript, and Java |
 | Tokenization | Lowercase identifiers plus snake_case and camelCase splitting |
-| Sparse retrieval | `BM25Okapi` over normalized source tokens |
-| Semantic fallback | Lexical overlap using normalized identifiers/tokens; configured Chroma/embedding code is present but production embeddings are not wired end-to-end |
+| Sparse retrieval | `BM25Okapi` over normalized source, symbol, and file-path tokens |
+| Lexical fallback | Normalized identifier overlap across source, symbol, and file path; zero-match chunks are excluded. Production semantic embeddings are not wired end-to-end |
 | Rank fusion | Reciprocal Rank Fusion: `sum(1 / (60 + rank))` across rankings |
 | Stack trace handling | Regex parsing plus file/symbol/line matching and direct-callee discovery |
 | Prompt limit | Approximate 4-character-per-token budgeting capped at 3500 tokens |
@@ -142,7 +148,7 @@ Open `training/finetune_lora.ipynb` in Google Colab with a T4 GPU. It loads Qwen
 - Ollama downloaded `qwen2.5-coder:3b` and answered a direct smoke prompt after CPU model loading.
 - The UI builds, frontend tests pass, backend tests pass, and Docker health endpoints respond.
 - SSE streams retrieval, generation, retry, verification, and terminal states.
-- UI history, theme, repository selection, evidence, Monaco preview, diff display, and patch download are implemented.
+- The resizable three-panel UI, repository file tree, read-only Monaco editor, multi-turn Q&A, grounded source references, side-by-side patch preview, and explicit accept/reject workflow are implemented.
 
 ## What is not working or incomplete
 
@@ -150,10 +156,12 @@ Open `training/finetune_lora.ipynb` in Google Colab with a T4 GPU. It loads Qwen
 - The sample’s first end-to-end model patch did not apply cleanly, so it was marked `unverified` rather than verified.
 - The sample has a failing null-order test, so baseline verification returns `baseline_failing` instead of claiming a passing patch.
 - Chroma semantic embeddings are not fully configured in the live ranking path; the active fallback is lexical overlap.
+- Re-index existing repositories to rebuild BM25 with symbol and file-path tokens; lexical fallback uses those fields immediately.
 - The dataset miner, teacher root-cause generation, assistant-only training mask, and dataset re-application validation are incomplete.
 - Notebook evaluation counters are placeholders rather than real format-compliance and patch-application metrics.
 - Docker verification requires Docker Desktop plus sufficient memory; subprocess fallback is available.
 - SSE reconnect is limited to UI offline state and does not replay missed packets.
+- Chat, analysis runs, and accept/reject decisions are currently held in backend memory; they are not durable across backend restarts.
 - Security controls such as full rate limiting and request-size middleware are not implemented despite settings.
 - The fine-tuned LoRA adapter is not part of this running deployment.
 

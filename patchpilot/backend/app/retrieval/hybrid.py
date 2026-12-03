@@ -36,11 +36,17 @@ def _unique_chunks(chunks: list[ChunkSchema]) -> list[ChunkSchema]:
 
 def _lexical_rank(query: str, chunks: list[ChunkSchema], limit: int) -> list[str]:
     query_tokens = set(tokenize(query))
+    if not query_tokens:
+        return []
     scored: list[tuple[float, str]] = []
     by_id = _ids_for_chunks(chunks)
     for item_id, chunk in by_id.items():
-        tokens = set(tokenize(chunk.code + " " + chunk.symbol_name))
+        tokens = set(tokenize(
+            f"{chunk.code} {chunk.symbol_name} {chunk.file_path}"
+        ))
         overlap = len(query_tokens & tokens)
+        if not overlap:
+            continue
         score = overlap / max(len(query_tokens), 1)
         scored.append((score, item_id))
     scored.sort(key=lambda pair: (-pair[0], pair[1]))
@@ -54,6 +60,7 @@ def bm25_rank(query: str, bm25, chunks: list[ChunkSchema], limit: int) -> list[s
     pairs = [
         (float(score), f"{chunk.file_path}:{chunk.start_line}-{chunk.end_line}:{chunk.symbol_name}")
         for chunk, score in zip(chunks, scores)
+        if score > 0
     ]
     pairs.sort(key=lambda pair: (-pair[0], pair[1]))
     return [item_id for _, item_id in pairs[:limit]]

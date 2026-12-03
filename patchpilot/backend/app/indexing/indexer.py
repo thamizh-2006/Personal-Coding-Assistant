@@ -96,7 +96,10 @@ def index_repo(repo_id: str, root: Path, progress: Callable[[float], None]) -> I
         except Exception:
             chroma_count = 0
 
-    bm25 = BM25Okapi([tokenize(chunk.code) for chunk in chunks]) if BM25Okapi and chunks else None
+    bm25 = BM25Okapi([
+        tokenize(f"{chunk.code} {chunk.symbol_name} {chunk.file_path}")
+        for chunk in chunks
+    ]) if BM25Okapi and chunks else None
     existing = store.get(repo_id) or {}
     payload = {
         **existing,
